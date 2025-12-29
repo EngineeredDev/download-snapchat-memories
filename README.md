@@ -30,6 +30,34 @@ brew install imagemagick ffmpeg exiftool
 sudo apt install imagemagick ffmpeg libimage-exiftool-perl
 ```
 
+### Using Docker (no local dependencies required)
+
+If you prefer not to install the dependencies locally, you can use Docker:
+
+```bash
+# Pull the pre-built image (recommended)
+docker pull ghcr.io/engineereddev/download-snapchat-memories:latest
+
+# Run the downloader (mount your data directory)
+docker run -v $(pwd)/memories_history.json:/app/memories_history.json \
+           -v $(pwd)/data:/app/data \
+           ghcr.io/engineereddev/download-snapchat-memories:latest
+
+# Or with custom options
+docker run -v $(pwd)/memories_history.json:/app/memories_history.json \
+           -v $(pwd)/data:/app/data \
+           ghcr.io/engineereddev/download-snapchat-memories:latest --workers 5 --limit 10
+```
+
+Alternatively, build the image locally:
+
+```bash
+docker build -t snapchat-memories .
+docker run -v $(pwd)/memories_history.json:/app/memories_history.json \
+           -v $(pwd)/data:/app/data \
+           snapchat-memories
+```
+
 ## Getting Your Snapchat Data
 
 1. Go to [accounts.snapchat.com](https://accounts.snapchat.com)

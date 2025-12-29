@@ -1,0 +1,25 @@
+# Data files
+data/
+*.log
+
+# Git
+.git/
+.gitignore
+
+# IDE/Editor
+.claude/
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+venv/
+.venv/
