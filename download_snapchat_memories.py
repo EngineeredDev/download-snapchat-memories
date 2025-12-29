@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = [
+#     "requests",
+#     "tqdm",
+#     "python-dateutil",
+# ]
+# ///
 """
 Snapchat Memories Downloader
 
@@ -18,6 +26,7 @@ from pathlib import Path
 from datetime import datetime
 from urllib.parse import urlparse, parse_qs
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import shutil
 import zipfile
 from typing import Optional, Dict, List
 import time
@@ -27,8 +36,8 @@ from tqdm import tqdm
 from dateutil import tz
 
 # Configuration constants
-JSON_PATH = "/Users/mrrobot/Downloads/snapchat-morgan/json/memories_history.json"
-OUTPUT_DIR = "/Users/mrrobot/Downloads/snapchat-morgan/memories"
+JSON_PATH = "./memories_history.json"
+OUTPUT_DIR = "./data"
 LOG_FILE = "snapchat_downloader.log"
 MAX_WORKERS = 10
 RETRY_ATTEMPTS = 3
@@ -188,19 +197,7 @@ def parse_location(location_str: str) -> Optional[tuple]:
 def set_file_timestamps(filepath: Path, dt: datetime, location: Optional[tuple] = None):
     """Set file creation and modification timestamps, and GPS location if provided."""
     try:
-        # Convert to local timezone
-        local_dt = dt.astimezone()
-        timestamp = local_dt.timestamp()
-
-        # Set both access and modification time
-        os.utime(filepath, (timestamp, timestamp))
-
-        # On macOS, also set birth time (creation time) using touch command
-        date_format = local_dt.strftime('%Y%m%d%H%M.%S')
-        subprocess.run(['touch', '-t', date_format, str(filepath)],
-                      check=True, capture_output=True)
-
-        # Set GPS location metadata if provided
+        # Set GPS location metadata first (before timestamps, since exiftool modifies the file)
         if location:
             latitude, longitude = location
 
@@ -227,14 +224,26 @@ def set_file_timestamps(filepath: Path, dt: datetime, location: Optional[tuple] 
             if result.returncode != 0:
                 logging.warning(f"Failed to set GPS metadata for {filepath}: {result.stderr}")
 
+        # Set timestamps after GPS (exiftool modifies the file, resetting timestamps)
+        local_dt = dt.astimezone()
+        timestamp = local_dt.timestamp()
+
+        # Set both access and modification time
+        os.utime(filepath, (timestamp, timestamp))
+
+        # On macOS, also set birth time (creation time) using touch command
+        date_format = local_dt.strftime('%Y%m%d%H%M.%S')
+        subprocess.run(['touch', '-t', date_format, str(filepath)],
+                      check=True, capture_output=True)
+
     except Exception as e:
         logging.warning(f"Failed to set timestamp/location for {filepath}: {e}")
 
 
-def extract_and_combine_zip(zip_path: Path) -> Optional[Path]:
+def extract_and_combine_zip(zip_path: Path, output_dir: Path) -> Optional[Path]:
     """Extract zip file and combine overlay with main image/video."""
     media_id = zip_path.stem  # filename without extension
-    extract_dir = zip_path.parent / f"{media_id}-folder"
+    extract_dir = zip_path.parent / f"{media_id}-folder"  # Keep in temp
 
     try:
         # Extract zip
@@ -273,7 +282,7 @@ def extract_and_combine_zip(zip_path: Path) -> Optional[Path]:
                 return None
 
             # Scale overlay to match video dimensions and composite
-            output_path = zip_path.parent / f"{media_id}.mp4"
+            output_path = output_dir / f"{media_id}.mp4"
             cmd = [
                 'ffmpeg',
                 '-i', str(main_file),
@@ -303,7 +312,7 @@ def extract_and_combine_zip(zip_path: Path) -> Optional[Path]:
             dimensions = identify_result.stdout.strip()
 
             # Resize overlay to match main image dimensions, then composite
-            output_path = zip_path.parent / f"{media_id}.png"
+            output_path = output_dir / f"{media_id}.png"
             cmd = [
                 'convert', str(main_file),
                 '(', str(overlay_file), '-resize', f'{dimensions}!', ')',
@@ -370,9 +379,9 @@ def download_all_media(json_data: dict, output_dir: Path, max_workers: int = MAX
     return downloaded_files
 
 
-def process_zip_files(output_dir: Path, filter_ids: Optional[set] = None) -> List[Path]:
-    """Process all zip files in output directory."""
-    zip_files = list(output_dir.glob('*.zip'))
+def process_zip_files(temp_dir: Path, output_dir: Path, filter_ids: Optional[set] = None) -> List[Path]:
+    """Process all zip files in temp directory, output combined files to output directory."""
+    zip_files = list(temp_dir.glob('*.zip'))
 
     # Filter by IDs if provided
     if filter_ids:
@@ -394,7 +403,7 @@ def process_zip_files(output_dir: Path, filter_ids: Optional[set] = None) -> Lis
     with tqdm(zip_files, desc="Processing zips", unit="zip") as pbar:
         for zip_path in pbar:
             pbar.set_postfix_str(zip_path.name[:30])
-            combined_path = extract_and_combine_zip(zip_path)
+            combined_path = extract_and_combine_zip(zip_path, output_dir)
             if combined_path:
                 combined_files.append(combined_path)
             else:
@@ -402,6 +411,19 @@ def process_zip_files(output_dir: Path, filter_ids: Optional[set] = None) -> Lis
 
     logging.info(f"Zip processing complete: {len(combined_files)} succeeded, {failed_count} failed")
     return combined_files
+
+
+def move_non_zip_files(temp_dir: Path, output_dir: Path) -> int:
+    """Move non-zip files from temp to output directory."""
+    moved = 0
+    for f in temp_dir.iterdir():
+        if f.is_file() and f.suffix.lower() != '.zip':
+            dest = output_dir / f.name
+            shutil.move(str(f), str(dest))
+            moved += 1
+            logging.debug(f"Moved {f.name} to {output_dir}")
+    logging.info(f"Moved {moved} non-zip files to {output_dir}")
+    return moved
 
 
 def set_all_timestamps(json_data: dict, output_dir: Path):
@@ -459,9 +481,9 @@ def main():
         description='Download and process Snapchat memories from JSON export'
     )
     parser.add_argument('--json', default=JSON_PATH,
-                       help=f'Path to memories_history.json (default: {JSON_PATH})')
+                       help='Path to memories_history.json (default: ./memories_history.json)')
     parser.add_argument('--output', default=OUTPUT_DIR,
-                       help=f'Output directory (default: {OUTPUT_DIR})')
+                       help='Output directory (default: ./data)')
     parser.add_argument('--workers', type=int, default=MAX_WORKERS,
                        help=f'Parallel download workers (default: {MAX_WORKERS})')
     parser.add_argument('--skip-download', action='store_true',
@@ -474,6 +496,8 @@ def main():
                        help='Limit number of files to download (for testing)')
     parser.add_argument('--ids-file', type=str,
                        help='Path to CSV file with media IDs to process (one ID per line or comma-separated)')
+    parser.add_argument('--preserve', action='store_true',
+                       help='Preserve temp folder after processing (default: delete)')
 
     args = parser.parse_args()
 
@@ -518,31 +542,50 @@ def main():
         return
 
     output_dir = Path(args.output)
+    temp_dir = output_dir / "temp"
+    downloaded_dir = output_dir / "downloaded"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    downloaded_dir.mkdir(parents=True, exist_ok=True)
 
     # Step 1: Download
     downloaded_count = 0
     if not args.skip_download:
         logging.info("\n" + "=" * 60)
-        logging.info("STEP 1/3: Downloading Media Files")
+        logging.info("STEP 1/4: Downloading Media Files")
         logging.info("=" * 60)
-        downloaded_files = download_all_media(json_data, output_dir, args.workers)
+        downloaded_files = download_all_media(json_data, temp_dir, args.workers)
         downloaded_count = len(downloaded_files)
 
     # Step 2: Process zips
     combined_count = 0
     if not args.skip_zip:
         logging.info("\n" + "=" * 60)
-        logging.info("STEP 2/3: Processing Zip Files")
+        logging.info("STEP 2/4: Processing Zip Files")
         logging.info("=" * 60)
-        combined_files = process_zip_files(output_dir, filter_ids)
+        combined_files = process_zip_files(temp_dir, downloaded_dir, filter_ids)
         combined_count = len(combined_files)
 
-    # Step 3: Set timestamps and GPS location
+    # Step 3: Move non-zip files from temp to downloaded
+    moved_count = 0
+    if not args.skip_download:
+        logging.info("\n" + "=" * 60)
+        logging.info("STEP 3/4: Moving Files to Downloaded Folder")
+        logging.info("=" * 60)
+        moved_count = move_non_zip_files(temp_dir, downloaded_dir)
+
+    # Step 4: Set timestamps and GPS location
     if not args.skip_timestamps:
         logging.info("\n" + "=" * 60)
-        logging.info("STEP 3/3: Setting File Timestamps and GPS Location")
+        logging.info("STEP 4/4: Setting File Timestamps and GPS Location")
         logging.info("=" * 60)
-        set_all_timestamps(json_data, output_dir)
+        set_all_timestamps(json_data, downloaded_dir)
+
+    # Cleanup temp folder unless --preserve
+    if not args.preserve:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        logging.info(f"Cleaned up temp folder: {temp_dir}")
+    else:
+        logging.info(f"Preserved temp folder: {temp_dir}")
 
     # Print summary
     logging.info("\n" + "=" * 60)
@@ -550,9 +593,10 @@ def main():
     logging.info("=" * 60)
     if not args.skip_download:
         logging.info(f"Downloaded files: {downloaded_count}")
+        logging.info(f"Moved non-zip files: {moved_count}")
     if not args.skip_zip:
         logging.info(f"Processed zip files: {combined_count}")
-    logging.info(f"Output directory: {output_dir}")
+    logging.info(f"Output directory: {downloaded_dir}")
     logging.info(f"Log file: {LOG_FILE}")
     logging.info("=" * 60)
     logging.info("All processing complete!")
@@ -561,7 +605,7 @@ def main():
     print("PROCESSING COMPLETE!")
     print("=" * 60)
     print(f"Check {LOG_FILE} for detailed logs")
-    print(f"Files saved to: {output_dir}")
+    print(f"Files saved to: {downloaded_dir}")
     print("=" * 60)
 
 
